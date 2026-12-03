@@ -86,6 +86,17 @@ file we changed. A removed-clause phrase in such a file still fails, since the p
 
 `--base` and the pin are separate on purpose. The pin only feeds retention, the removed clauses and the licence file. The base decides what is ours, so a file that only upstream changed between the base and the pin needs no notice. Repeat `--base` for a repository with several fork lineages (server: the old upstream base and our merged 9.3.1 copy). Each `--base` must be an ancestor of the ref and reachable from an `--upstream-refs` ref, or the gate exits 2: a wrong base would silently exempt everything it reaches. A base that is our own copy of upstream (server's 9.3.1) needs a ref under one of those globs, for example `git update-ref refs/upstream-tags/9.3.1-copy <sha>`.
 
+`--base none` is for a repository that shares no history with upstream (DocumentServer), so there
+is no base to tell our commits from upstream's: every file is ours and needs the SPDX pair, except
+files copied from upstream. Those need our block instead: files carrying an upstream header, and
+files a `REUSE.toml` annotation gives Ascensio's copyright with `precedence = "aggregate"` (a
+modified upstream file with our notice in the file; the annotation supplies upstream's copyright
+and licence, which a headerless file lacks). Such annotations are checked, not excluded, also where
+the stamp has no comment style (`.conf`, Dockerfiles), and one naming no file fails. Other
+annotations (an unchanged upstream copy with Ascensio's copyright alone, generated or vendored
+files) are excluded as usual. Retention, removed clauses and the licence file still compare with
+the pin, upstream's tag whose licence we picked.
+
 `--allow` takes git globs for paths a person has cleared: they may carry a removed-clause phrase and need no notice (third-party code, for example).
 
 `--stamp` writes the missing blocks into the working tree of `--repo` (only with `--ref HEAD`), then exits 1 if a gate it can't fix (retention, removed clauses, licence file, a copy without its upstream header) still fails, 0 otherwise, 2 on error. It only adds lines, never changes an existing one, skips `--allow` paths, and a second run changes nothing. Review and commit the result, then run the gate again.
@@ -112,10 +123,8 @@ over the checkout before the Docker bakes, so `combine-modifications.sh` (docume
 desktop-apps) combines full records into the shipped `MODIFICATIONS.txt`. Builds without the
 artifact (nightly, pull requests) combine the notes.
 
-DocumentServer itself has a record config but no `relicence.conf` line, so it gets the note and
-the release record (`.` in its record job) but no gate and no `relicence.sh` run: it shares no
-history with upstream, so its baseline is its own README-only root commit and there is no upstream
-pin or base to gate against.
+DocumentServer shares no history with upstream: its record baseline is its own README-only root
+commit, and `relicence.conf` gives it `none` as the base (see the gates below).
 
 `--exclude` takes git globs (`**` crosses directories). They go into git's own pathspec as `:(exclude,glob)`, so git never opens excluded files. A plain `:!dir/*/x` exclude silently matches nothing. Excluded paths skip every gate, retention included, and are never stamped. Use excludes in briefs for clean-room rebuild-lane agents.
 

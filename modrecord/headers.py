@@ -12,6 +12,10 @@ python3 -m modrecord.headers --repo DIR --pin SHA --base SHA [--base SHA ...] [-
    by patch-id, aren't ours) carry our block right after the upstream header, so do upstream
    files only a base has whose header lost lines; new files carry the SPDX pair. Files that can't
    hold a comment are exempt. --stamp writes what's missing into the working tree.
+   --base none: a repository that shares no history with upstream. Every file is ours and carries
+   the SPDX pair, except files copied from upstream: those that carry an upstream header, and those
+   a REUSE.toml annotation gives the marker's copyright with precedence "aggregate" (modified
+   upstream files with our notice in the file). They carry our block.
 
 Everything compares the pin's tree with the ref's, never ancestry, so the pin may be an upstream
 commit we cherry-picked from rather than merged.
@@ -70,12 +74,14 @@ class Report:
     missing_spdx: List[str] = field(default_factory=list)
     copy_header_lost: List[str] = field(default_factory=list)
     upstream_not_at_pin: List[str] = field(default_factory=list)  # for a person, doesn't fail
+    unstampable: List[str] = field(default_factory=list)  # --base none: no comment style to write with
+    derived_unmatched: List[str] = field(default_factory=list)    # --base none: REUSE.toml upstream globs naming no file
 
     def failed(self, allow, stamped=False):
         """stamped: --stamp wrote the missing blocks, so only what it can't fix counts."""
         flagged = [p for paths in self.ours.values() for p in paths] + self.copy_header_lost + \
-            ([] if stamped else self.missing_block + self.missing_spdx)
-        return bool(self.not_preserved or self.licence or [p for p in flagged if not _glob_match(p, allow)])
+            (self.unstampable if stamped else self.missing_block + self.missing_spdx)
+        return bool(self.not_preserved or self.licence or self.derived_unmatched or [p for p in flagged if not _glob_match(p, allow)])
 
 
 SCAN_LINES = 40
@@ -253,6 +259,9 @@ def stamp(repo, report, marker=DEFAULT_MARKER, allow=()):
         full = os.path.join(repo, p)
         with open(full, encoding="utf-8", errors="surrogateescape", newline="") as f:
             text = f.read()
+        if comment_style(p, text, marker) is None:
+            report.unstampable.append(p)
+            continue
         new = stamp_text(p, text, texts, marker)
         if new != text:
             with open(full, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
@@ -473,6 +482,40 @@ def notices(git, blobs, pin, ref, marker, excludes, report, bases=(), upstream_r
             report.missing_block.append(dst)
 
 
+def own_notices(git, blobs, ref, marker, excludes, derived, report):
+    """--base none: no upstream history to tell ours from upstream's, so every file is ours. Files
+    matching a derived glob, or that carry an upstream header, were copied from upstream: our block,
+    even where the stamp has no comment style. The rest: the SPDX pair, unless they can't hold a
+    comment or name another licence."""
+    matched, skip = set(), _glob_rx(excludes).fullmatch
+    for line in git.run("ls-tree", "-r", "-z", ref).split("\0"):
+        if not line:
+            continue
+        meta, p = line.split("\t", 1)
+        mode, kind, sha = meta.split()
+        if kind != "blob" or skip(p):  # submodule gitlinks
+            continue
+        if mode not in ("100644", "100755"):  # symlinks: --stamp would write through them
+            report.exempt += 1
+            continue
+        text = blobs.text(sha)
+        lines = _lines(text)
+        listed = [g for g in derived if _glob_match(p, [g])]
+        matched.update(listed)
+        own = None if listed else _own_notice(lines, marker)
+        if not listed and (own == "other" or comment_style(p, text, marker) is None):
+            report.exempt += 1
+        elif listed or (own is None and header_span(lines, marker) is not None):
+            report.changed += 1
+            if not _has(_notice_region(lines, marker), OUR_BLOCK):
+                report.missing_block.append(p)
+        else:
+            report.new += 1
+            if own is None and not _has(lines[:_leading_end(lines)], NEW_BLOCK):
+                report.missing_spdx.append(p)
+    report.derived_unmatched = [g for g in derived if g not in matched]
+
+
 def _text_or_none(blobs, obj):
     try:
         return blobs.text(obj)
@@ -498,35 +541,47 @@ def tree(git, ref, excludes):
     return blobs
 
 
-def reuse_paths(git, ref):
+def reuse_paths(git, ref, marker=DEFAULT_MARKER):
     """The [[annotations]] path globs of the ref's REUSE.toml, as git globs: files whose licence
     is declared there (vendored code, clean-room lanes, files that can't hold a comment) are never
-    stamped or gated. A catch-all glob would switch every gate off, so it is an error."""
+    stamped or gated. A catch-all glob would switch every gate off, so it is an error.
+    Returns (globs, upstream globs): the second those of annotations that give the marker's
+    copyright with precedence "aggregate", modified upstream files with our notice in the file."""
     proc = git.call("show", "%s:REUSE.toml" % ref)
     if proc.returncode != 0:
-        return []
+        return [], []
     import tomllib  # Python 3.11; only repositories with a REUSE.toml need it
     try:
         annotations = tomllib.loads(proc.stdout.decode()).get("annotations", [])
-        paths = []
+        paths, upstream = [], []
         for annotation in annotations:
             path = annotation["path"]
-            paths += [path] if isinstance(path, str) else list(path)
+            path = [path] if isinstance(path, str) else list(path)
+            paths += path
+            held = annotation.get("SPDX-FileCopyrightText", [])
+            held = [held] if isinstance(held, str) else held
+            if annotation.get("precedence") == "aggregate" and any(marker in c for c in held):
+                upstream += path
         if not all(isinstance(p, str) for p in paths):
             raise TypeError("path must be a string or a list of strings")
     except (tomllib.TOMLDecodeError, TypeError, KeyError, AttributeError) as e:
         raise GitError("REUSE.toml at %s: %s" % (ref, e))
     # REUSE's '**' crosses directories wherever it stands, git's only next to a slash: src/**.js -> src/**/*.js
-    paths = [re.sub(r"\*\*(?!/|$)", "**/*", p) for p in paths]
+    paths, upstream = ([re.sub(r"\*\*(?!/|$)", "**/*", p) for p in ps] for ps in (paths, upstream))
     for p in paths:
         if all(_glob_rx([p]).fullmatch(probe) for probe in ("a", "b/c.d", "e/f/g")):
             raise GitError("REUSE.toml at %s: %r matches every file; the gates would check nothing" % (ref, p))
-    return paths
+    return paths, upstream
 
 
-def check(repo, pin, ref="HEAD", phrases=None, marker=DEFAULT_MARKER, excludes=(), fork=(), upstream_refs=DEFAULT_UPSTREAM_REFS):
+def check(repo, pin, ref="HEAD", phrases=None, marker=DEFAULT_MARKER, excludes=(), fork=(), upstream_refs=DEFAULT_UPSTREAM_REFS,
+          own=False):
+    """own: no upstream history (--base none), see own_notices; fork must be empty."""
     git = Git(repo)
-    excludes = list(excludes) + reuse_paths(git, ref)
+    annotated, derived = reuse_paths(git, ref, marker)
+    if not own:
+        derived = []
+    excludes = list(excludes) + [g for g in annotated if g not in derived]
     for base in fork:  # a wrong base would exempt whatever it reaches
         if not git.is_ancestor(base, ref):
             raise GitError("--base %s is not an ancestor of %s" % (base, ref))
@@ -552,7 +607,10 @@ def check(repo, pin, ref="HEAD", phrases=None, marker=DEFAULT_MARKER, excludes=(
                 report.not_preserved.append(p)
         report.absent = sorted(p for p in base if p not in head and
                                header_lines(blobs.text(base[p]), marker) is not None)
-        notices(git, blobs, pin, ref, marker, excludes, report, fork, upstream_refs)
+        if own:
+            own_notices(git, blobs, ref, marker, excludes, derived, report)
+        else:
+            notices(git, blobs, pin, ref, marker, excludes, report, fork, upstream_refs)
     finally:
         blobs.close()
     for phrase in phrases:
@@ -635,6 +693,7 @@ def annotations(r, allow, pin):
     found += [(p, "new file: add SPDX-License-Identifier: AGPL-3.0-only and "
                   "SPDX-FileCopyrightText: Euro-Office contributors") for p in r.missing_spdx]
     found += [(p, "copied out of an upstream file: keep its upstream header") for p in r.copy_header_lost]
+    found += [("REUSE.toml", "%s names no file: drop it, or fix the path" % g) for g in r.derived_unmatched]
     first = {}
     for p, m in found:
         first.setdefault(p, m)
@@ -649,7 +708,8 @@ def main(argv=None):
     ap.add_argument("--ref", default="HEAD")
     ap.add_argument("--base", required=True, action="append",
                     help="upstream commit our history forked from; repeat it for several lineages. "
-                         "Commits in base..ref decide what is ours")
+                         "Commits in base..ref decide what is ours. 'none': no shared history, every file is ours "
+                         "but upstream-headed ones and REUSE.toml's aggregate upstream annotations")
     ap.add_argument("--upstream-refs", action="append", metavar="GLOB",
                     help="refs a -x pick source must be reachable from to count as upstream (default: %s)"
                          % " ".join(DEFAULT_UPSTREAM_REFS))
@@ -669,9 +729,13 @@ def main(argv=None):
     if args.stamp and args.ref != "HEAD":
         print("headers: --stamp writes the working tree, so it needs --ref HEAD", file=sys.stderr)
         return 2
+    own = "none" in args.base
+    if own and len(args.base) > 1:
+        print("headers: --base none can't be combined with other bases", file=sys.stderr)
+        return 2
     try:
-        r = check(args.repo, args.pin, args.ref, args.phrase, args.marker, args.exclude, args.base,
-                  args.upstream_refs or DEFAULT_UPSTREAM_REFS)
+        r = check(args.repo, args.pin, args.ref, args.phrase, args.marker, args.exclude, [] if own else args.base,
+                  args.upstream_refs or DEFAULT_UPSTREAM_REFS, own)
         stamped = stamp(args.repo, r, args.marker, args.allow) if args.stamp else None
     except (GitError, RecordError, OSError) as e:
         print("headers: %s" % e, file=sys.stderr)
@@ -699,6 +763,8 @@ def main(argv=None):
     _paths("NO BLOCK", r.missing_block, args.allow)
     _paths("NO SPDX", r.missing_spdx, args.allow)
     _paths("HEADER LOST", r.copy_header_lost, args.allow)
+    for g in r.derived_unmatched:
+        print("  REUSE.toml: %s names no file" % g)
     print("upstream files not at the pin: %d" % len(r.upstream_not_at_pin))
     for p in r.upstream_not_at_pin:
         print("  upstream %s" % p)

@@ -678,6 +678,79 @@ class ReuseTomlTest(unittest.TestCase):
             self.assertNotEqual(2, quiet_main(["--repo", self.r.dir, "--pin", self.base, "--base", self.base]), glob)
 
 
+@unittest.skipUnless(sys.version_info >= (3, 11), "REUSE.toml needs tomllib")
+class NoBaseTest(unittest.TestCase):
+    """--base none (DocumentServer): no history shared with upstream, so every file is ours."""
+
+    def setUp(self):
+        r = self.r = Repo()
+        self.addCleanup(r.cleanup)
+        r.git("update-index", "--add", "--cacheinfo", "160000,%s,core" % ("a" * 40))
+        self.pin = r.commit("LICENSE", "AGPL + terms\n", "upstream licence, picked")
+        for path, text in (("ours.sh", "#!/bin/sh\necho\n"), ("copied.sh", "#!/bin/sh\nupstream\n"),
+                           ("ds.conf", "[program:x]\n"), ("nginx.conf", "worker 1;\n"),
+                           ("headed.js", JS_94 + BODY), ("data.json", "{}\n")):
+            r.commit(path, text, "add %s" % path)
+
+    def gate(self, *extra):
+        return quiet_main(["--repo", self.r.dir, "--pin", self.pin, "--base", "none", *extra])
+
+    def test_ours_needs_the_pair_upstream_derived_our_block(self):
+        r = self.r
+        rep = check(r.dir, self.pin, own=True)
+        self.assertEqual((["copied.sh", "ours.sh"], ["headed.js"]), (rep.missing_spdx, rep.missing_block))
+        # Unchanged upstream (Ascensio alone) is left to REUSE.toml; aggregate = modified, our block in the file.
+        r.commit("REUSE.toml", REUSE_HEAD + '\n[[annotations]]\npath = "nginx.conf"\nSPDX-FileCopyrightText = "Ascensio System SIA"\n'
+                 'SPDX-License-Identifier = "AGPL-3.0-only"\n\n[[annotations]]\npath = ["copied.sh", "ds.*"]\n'
+                 'SPDX-FileCopyrightText = ["Ascensio System SIA", "Euro-Office contributors"]\n'
+                 'SPDX-License-Identifier = "AGPL-3.0-only"\nprecedence = "aggregate"\n', "annotate")
+        rep = check(r.dir, self.pin, own=True)
+        self.assertEqual((["ours.sh"], ["copied.sh", "ds.conf", "headed.js"]), (rep.missing_spdx, rep.missing_block))
+        self.assertEqual(1, self.gate())
+        self.assertEqual(1, self.gate("--stamp"))  # ds.conf: no comment style, so the stamp can't fix it
+        r.git("checkout", "-q", "--", ".")
+        # The stamp has no style for .conf: written by hand, like the supervisor programs.
+        r.commit("ds.conf", "# %s\n# %s\n[program:x]\n" % tuple(OUR_BLOCK), "our block by hand")
+        self.assertEqual(0, self.gate("--stamp"))
+        r.git("commit", "-qam", "stamp")
+        self.assertEqual(0, self.gate())
+        self.assertIn("# " + OUR_BLOCK[1], r.git("show", "HEAD:copied.sh"))
+        self.assertIn("# " + NEW_BLOCK[0], r.git("show", "HEAD:ours.sh"))
+
+    def test_the_pair_on_a_derived_file_is_not_enough(self):
+        r = self.r
+        r.commit("copied.sh", "#!/bin/sh\n# %s\n# %s\nupstream\n" % tuple(NEW_BLOCK), "claimed as ours")
+        r.commit("REUSE.toml", REUSE_HEAD + '\n[[annotations]]\npath = "copied.sh"\nSPDX-FileCopyrightText = "Ascensio System SIA"\n'
+                 'precedence = "aggregate"\n', "annotate")
+        self.assertIn("copied.sh", check(r.dir, self.pin, own=True).missing_block)
+
+    def test_a_symlink_is_never_stamped(self):
+        r = self.r
+        os.symlink("ours.sh", os.path.join(r.dir, "link.sh"))
+        r.git("add", "link.sh")
+        r.git("commit", "-qm", "link")
+        r.commit("REUSE.toml", REUSE_HEAD + '\n[[annotations]]\npath = ["copied.sh", "link.sh"]\n'
+                 'SPDX-FileCopyrightText = "Ascensio System SIA"\nprecedence = "aggregate"\n', "annotate")
+        self.assertNotIn("link.sh", check(r.dir, self.pin, own=True).missing_block)
+        self.gate("--stamp")
+        self.assertNotIn(OUR_BLOCK[1], r.git("show", ":ours.sh") + open(os.path.join(r.dir, "ours.sh")).read())
+
+    def test_an_upstream_glob_naming_no_file_fails(self):
+        r = self.r
+        r.commit("REUSE.toml", REUSE_HEAD + '\n[[annotations]]\npath = "gone/*.sh"\nSPDX-FileCopyrightText = "Ascensio System SIA"\n'
+                 'precedence = "aggregate"\n', "annotate")
+        rep = check(r.dir, self.pin, own=True)
+        self.assertEqual(["gone/*.sh"], rep.derived_unmatched)
+        self.assertTrue(rep.failed(()))
+        self.assertIn("::error file=REUSE.toml::", run_main(["--repo", r.dir, "--pin", self.pin, "--base", "none", "--github"]))
+
+    def test_licence_file_still_compared_and_none_stands_alone(self):
+        self.r.commit("LICENSE", "plain AGPL\n", "our licence")
+        self.assertIn("LICENSE differs from the pin's", check(self.r.dir, self.pin, own=True).licence)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(2, self.gate("--base", self.pin))
+
+
 class GitlinkTest(unittest.TestCase):
     def test_submodule_bump_of_ours_is_exempt(self):
         # DocumentServer, DesktopEditors: a gitlink names a commit the superproject doesn't have.
