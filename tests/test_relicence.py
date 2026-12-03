@@ -14,17 +14,15 @@ ASC_JS = "/*\n * Copyright (C) Ascensio System SIA 2009-2026\n */\n\nvar a = 1;\
 
 
 class RelicenceConfTest(unittest.TestCase):
-    # Record and note only: no upstream history to gate against (DocumentServer starts from our own root commit).
-    RECORD_ONLY = {"DocumentServer"}
-
-    def test_one_line_with_branch_pin_and_base_per_gated_record_config(self):
+    def test_one_line_with_branch_pin_and_base_per_record_config(self):
         rows = [line.split() for line in (ROOT / "relicence.conf").read_text().splitlines()
                 if line.strip() and not line.startswith("#")]
         configs = {p.stem for p in (ROOT / "configs").glob("*.conf")}
-        self.assertLessEqual(self.RECORD_ONLY, configs)
-        self.assertEqual(sorted(r[0] for r in rows), sorted(configs - self.RECORD_ONLY))
+        self.assertEqual(sorted(r[0] for r in rows), sorted(configs))
         for row in rows:
             self.assertGreaterEqual(len(row), 4, row)
+            # none: no shared history (DocumentServer), so no other base.
+            self.assertTrue("none" not in row[3:] or row[3:] == ["none"], row)
 
     def test_every_config_writes_its_note(self):
         for path in (ROOT / "configs").glob("*.conf"):
