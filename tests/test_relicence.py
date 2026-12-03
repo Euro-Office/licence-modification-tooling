@@ -5,6 +5,8 @@ import subprocess
 import tempfile
 import unittest
 
+from modrecord import config as config_mod
+from modrecord.render import render_note
 from tests.test_modrecord import Repo
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -12,12 +14,21 @@ ASC_JS = "/*\n * Copyright (C) Ascensio System SIA 2009-2026\n */\n\nvar a = 1;\
 
 
 class RelicenceConfTest(unittest.TestCase):
-    def test_one_line_with_branch_pin_and_base_per_record_config(self):
+    # Record and note only: no upstream history to gate against (DocumentServer starts from our own root commit).
+    RECORD_ONLY = {"DocumentServer"}
+
+    def test_one_line_with_branch_pin_and_base_per_gated_record_config(self):
         rows = [line.split() for line in (ROOT / "relicence.conf").read_text().splitlines()
                 if line.strip() and not line.startswith("#")]
-        self.assertEqual(sorted(r[0] for r in rows), sorted(p.stem for p in (ROOT / "configs").glob("*.conf")))
+        configs = {p.stem for p in (ROOT / "configs").glob("*.conf")}
+        self.assertLessEqual(self.RECORD_ONLY, configs)
+        self.assertEqual(sorted(r[0] for r in rows), sorted(configs - self.RECORD_ONLY))
         for row in rows:
             self.assertGreaterEqual(len(row), 4, row)
+
+    def test_every_config_writes_its_note(self):
+        for path in (ROOT / "configs").glob("*.conf"):
+            self.assertIn("Modifications to %s\n" % path.stem, render_note(config_mod.load(str(path))), path)
 
 
 class RelicenceScriptTest(unittest.TestCase):

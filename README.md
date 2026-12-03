@@ -112,6 +112,11 @@ over the checkout before the Docker bakes, so `combine-modifications.sh` (docume
 desktop-apps) combines full records into the shipped `MODIFICATIONS.txt`. Builds without the
 artifact (nightly, pull requests) combine the notes.
 
+DocumentServer itself has a record config but no `relicence.conf` line, so it gets the note and
+the release record (`.` in its record job) but no gate and no `relicence.sh` run: it shares no
+history with upstream, so its baseline is its own README-only root commit and there is no upstream
+pin or base to gate against.
+
 `--exclude` takes git globs (`**` crosses directories). They go into git's own pathspec as `:(exclude,glob)`, so git never opens excluded files. A plain `:!dir/*/x` exclude silently matches nothing. Excluded paths skip every gate, retention included, and are never stamped. Use excludes in briefs for clean-room rebuild-lane agents.
 
 **REUSE.toml is the one place for excludes.** The `[[annotations]] path` globs of the ref's `REUSE.toml` are added to `--exclude`: a file whose licence is declared there is never stamped or gated, retention included. REUSE's `**` crosses directories wherever it stands (`src/**.js`), so it is read as git's `src/**/*.js`. A glob that matches every file (`**`) or an annotation that isn't a table with a string or list `path` is an error (exit 2): the gates would check nothing. Annotate vendored third-party code (desktop-sdk CEF, core POLE and AGG), clean-room lanes (web-apps mobile), generated files and files the tool can't comment (`.ps1`, `.iss`, `.spec`, ...), each with its real licence and copyright. Not `Common/3dParty/**` in core as a whole: it holds our `nc-build.py`/`nc-fetch.sh` scripts, Ascensio's own code without a header (`html/css`, `hunspell/wasm`, `md`) and files with an upstream header (`hunspell/test/main.cpp`, `openssl/common/common_openssl.{cpp,h}`, `openssl/test/main.cpp`), which must stay checked.
