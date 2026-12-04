@@ -13,6 +13,8 @@ PR_NUMBER = re.compile(r"^Merge pull request (#\d+)\b")
 # Protected tags we push into every repo, and upstream tags fetched with --no-tags.
 DEFAULT_UPSTREAM_REFS = ["refs/tags/upstream/*", "refs/upstream-tags/*"]
 PICKED = re.compile(r"^\(cherry picked from commit ([0-9a-f]{40})\)$", re.MULTILINE)
+DIFF_MARK = re.compile(rb"\n(diff --git|commit) ")  # not ^ with MULTILINE: 10x slower on big diffs
+RENAMED_TO = re.compile(rb"^(?:rename|copy) to (.*)$", re.MULTILINE)
 
 
 class RecordError(RuntimeError):
@@ -25,11 +27,13 @@ class Entry:
     sha: str
     subject: str
     assets: List[Tuple[str, str]] = field(default_factory=list)
-    changed: List[Tuple[str, str]] = field(default_factory=list)  # merge entries only
+    changed: List[Tuple[str, str]] = field(default_factory=list)  # merge and pick conflict entries only
     # (paths before, paths after): the parents' trees and the commit's, read only when the entry has
     # more paths than asset.groupAbove, so a group line can say how many files its directory holds.
     trees: Optional[Tuple[FrozenSet[str], FrozenSet[str]]] = None
     renamed_from: Dict[str, str] = field(default_factory=dict)  # R and C paths: new -> old
+    # A pick conflict entry lists some of the commit's paths, so a group would claim the others too.
+    ungrouped: bool = False
 
 
 @dataclass
@@ -57,6 +61,7 @@ class Record:
     redacted: bool = False  # some subject no longer matches its commit
     merge_entries: bool = False
     pick_batches: List[PickBatch] = field(default_factory=list)
+    pick_entries: bool = False  # some entry is the conflict edits of an upstream pick
 
 
 @dataclass
@@ -82,14 +87,17 @@ def collect(git, cfg, ref, upstream_refs=DEFAULT_UPSTREAM_REFS):
     listed = set(cfg.upstream_authored)
     sources = pick_sources(git, ref, [b for b, _ in baselines])
     authored = {c.sha for c in commits if len(c.parents) == 1 and (c.sha in listed or sources.get(c.sha) in listed)}
-    picked, _ = upstream_picks(git, ref, [b for b, _ in baselines], upstream_refs)  # missing: the list decides
+    every, clean_paths = {}, {}
+    picked, _ = upstream_picks(git, ref, [b for b, _ in baselines], upstream_refs,  # missing: the list decides
+                               every=every, clean_paths=clean_paths)
     missing = listed - authored - {sources[c] for c in authored if c in sources}
     if missing:
         raise RecordError("upstream.authored lists commits that are not non-merge commits "
                           "ahead of the baseline: %s" % ", ".join(sorted(missing)))
 
     entries, merges, upstream_entries = [], [], []
-    redacted = False
+    redacted = pick_entries = False
+    kept = set()  # upstream picks listed one by one, not clean
     for c in commits:
         if len(c.parents) > 2:
             raise RecordError("%s is an octopus merge; remerge-diff cannot describe it" % c.sha)
@@ -116,6 +124,19 @@ def collect(git, cfg, ref, upstream_refs=DEFAULT_UPSTREAM_REFS):
         if c.sha in authored or c.sha in picked:
             upstream_entries.append(entry)
             continue
+        if c.sha in every:
+            # Upstream's in every path whose diff is the source's; the other paths are our conflict edits.
+            edited = [(s, p) for s, p in c.changes if p not in clean_paths[c.sha]]
+            if not edited:  # some of the source's paths left out, the rest as upstream wrote it
+                upstream_entries.append(entry)
+                kept.add(c.sha)
+                continue
+            assets = _assets(edited, cfg)
+            rest = sorted(set(edited) - set(assets), key=lambda sp: (sp[1], sp[0]))
+            entries.append(Entry(c.committed, c.sha, "conflict resolution while cherry-picking upstream %s"
+                                 % every[c.sha], assets, rest, ungrouped=True))
+            pick_entries = True
+            continue
         domain = c.email.rpartition("@")[2].lower()
         if domain in cfg.upstream_author_domains:
             raise RecordError("%s is authored from %s but not listed in upstream.authored; classify it "
@@ -126,8 +147,8 @@ def collect(git, cfg, ref, upstream_refs=DEFAULT_UPSTREAM_REFS):
     _check_tree_identical(git, cfg, baselines)
     has_merge_entries = any(e.sha in {c.sha for c in commits if len(c.parents) == 2} for e in entries)
     batches, single = _pick_batches(git, ref, commits, picked, authored, upstream_refs)
-    upstream_entries = [e for e in upstream_entries if e.sha in authored or e.sha in single]
-    return Record(baselines, entries, merges, upstream_entries, redacted, has_merge_entries, batches)
+    upstream_entries = [e for e in upstream_entries if e.sha in authored or e.sha in single | kept]
+    return Record(baselines, entries, merges, upstream_entries, redacted, has_merge_entries, batches, pick_entries)
 
 
 def _pick_batches(git, ref, commits, picked, authored, upstream_refs):
@@ -217,12 +238,14 @@ def pick_sources(git, ref, bases):
     return picks
 
 
-def upstream_picks(git, ref, bases, upstream_refs, excludes=(), every=None):
+def upstream_picks(git, ref, bases, upstream_refs, excludes=(), every=None, clean_paths=None):
     """(clean, missing): {pick: source} for the commits in bases..ref picked with -x from a commit
     reachable from upstream_refs whose `patch-id --verbatim` equals their source's, and the sources
     this repository doesn't have. A pick that was adapted, had conflicts resolved or came from our
-    own branches counts as ours. Excluded paths (git globs) are left out of both patches, so
-    git never reads them. every, if given, gets {pick: source} for all picks of upstream commits."""
+    own branches isn't clean. Excluded paths (git globs) are left out of both patches, so git never
+    reads them. every, if given, gets {pick: source} for all picks of upstream commits; clean_paths
+    {pick: paths} for each of those, the paths whose part of the diff has the patch-id of the
+    source's part for the same path: upstream's, even when a conflict was resolved in another."""
     picks = pick_sources(git, ref, bases)
     sources = sorted(set(picks.values()))
     if not picks:
@@ -232,20 +255,58 @@ def upstream_picks(git, ref, bases, upstream_refs, excludes=(), every=None):
     present = [s for s in sources if s not in missing]
     # One walk: a source listed here is not reachable from any upstream ref.
     not_upstream = set(git.run("rev-list", *present, "--not", *rev_globs(upstream_refs)).split()) if present else set()
-    shas = list(picks) + [s for s in present if s not in not_upstream]
+    upstream = {sha: src for sha, src in picks.items() if src in present and src not in not_upstream}
     if every is not None:
-        every.update((sha, src) for sha, src in picks.items() if src in present and src not in not_upstream)
-    # A source merge (cherry-pick -m 1) is compared by its diff against its first parent. -U0: a pick
-    # without its upstream predecessors has other context lines, and those must not change the id.
+        every.update(upstream)
+    ids = _path_patch_ids(git, list(picks) + sorted(set(upstream.values())), excludes)
+    clean = {sha: src for sha, src in picks.items() if ids.get(sha) and ids.get(sha) == ids.get(src)}
+    if clean_paths is not None:
+        for sha, src in upstream.items():
+            mine, theirs = ids.get(sha, {}), ids.get(src, {})
+            clean_paths[sha] = {path for path, pid in mine.items() if theirs.get(path) == pid}
+    return clean, missing
+
+
+def _path_patch_ids(git, shas, excludes):
+    """{commit: {path: [patch-id --verbatim of each part of the commit's -U0 diff for that path]}}
+    from one git log and one git patch-id; a type change has two parts. A path is the one after the commit (a rename's new name). A source
+    merge (cherry-pick -m 1) is compared by its diff against its first parent. -U0: a pick without its
+    upstream predecessors has other context lines, and those must not change the id."""
+    if not shas:
+        return {}
     patches = git.call("log", "--no-walk=unsorted", "--stdin", "-p", "-U0", "--diff-merges=first-parent",
-                       "--format=commit %H", "--", ".",
+                       "--src-prefix=a/", "--dst-prefix=b/", "--format=commit %H", "--", ".",
                        *[":(exclude,glob)%s" % g for g in excludes], input="".join(s + "\n" for s in shas).encode())
     if patches.returncode != 0:
         raise GitError("git log -p: %s" % patches.stderr.decode(errors="replace").strip())
-    ids = dict(reversed(line.split()) for line in
-               git.run("patch-id", "--verbatim", input=patches.stdout).splitlines())
-    clean = {sha: src for sha, src in picks.items() if ids.get(sha) and ids.get(sha) == ids.get(src)}
-    return clean, missing
+    out = patches.stdout
+    # A line opening a commit or a path's part. Diff content lines carry a prefix, so never match.
+    marks = [(0, b"commit")] if out.startswith(b"commit ") else []
+    marks += [(m.start() + 1, m.group(1)) for m in DIFF_MARK.finditer(out)] + [(len(out), None)]
+    keys, pieces, sha = [], [], None
+    for (start, kind), (end, _) in zip(marks, marks[1:]):
+        if kind == b"commit":
+            sha = out[start + 7:out.index(b"\n", start)].decode()
+            continue
+        hunks = out.find(b"\n@@", start, end)
+        renamed = RENAMED_TO.search(out, start, end if hunks < 0 else hunks)
+        if renamed:
+            path = renamed.group(1)
+        else:  # "diff --git a/<p> b/<p>"
+            line_end = out.index(b"\n", start)
+            path = out[start + 13:start + 13 + (line_end - start - 16) // 2]
+        # patch-id names each patch by the hex id on its "commit" line, so each part gets its index.
+        pieces += [b"commit %040x\n\n" % len(keys), memoryview(out)[start:end]]
+        keys.append((sha, path.decode(errors="replace")))
+    # ponytail: holds git's output and one copy for patch-id; stream into patch-id if that gets too big.
+    text = b"".join(pieces)
+    del pieces, out, patches
+    ids = {}
+    for line in git.run("patch-id", "--verbatim", input=text).splitlines():
+        pid, index = line.split()
+        sha, path = keys[int(index, 16)]
+        ids.setdefault(sha, {}).setdefault(path, []).append(pid)
+    return ids
 
 
 def _resolve_baselines(git, cfg, ref):

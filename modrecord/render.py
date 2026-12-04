@@ -43,6 +43,11 @@ def render(record, cfg):
     # The record must never silently disagree with the commit it cites.
     if record.merge_entries:
         out.append("Merge entries carry a fixed description, not the merge commit's own subject.")
+    if record.pick_entries:
+        out.append("A \"conflict resolution while cherry-picking upstream <source>\" entry is dated when the "
+                   "pick was committed and lists the paths whose part of the git show -U0 diff differs from "
+                   "the source's by git patch-id --verbatim (against the first parent for a picked merge), "
+                   "never grouped. The pick's other paths are upstream's.")
     if record.redacted:
         out.append("Some subjects are redacted: [person] marks a removed name or handle.")
     out.append("")
@@ -99,9 +104,10 @@ def _entry(e, cfg):
     # One link pattern in the header, not one URL per entry: the record grows with every commit,
     # and the URL is convenience; the date and full SHA are the evidence.
     lines = ["%s  %s  %s" % (e.date, e.sha, e.subject)]
-    for text in _grouped(e.assets, cfg.asset_group_above, e, lambda p: is_asset(p, cfg)):
+    limit = float("inf") if e.ungrouped else cfg.asset_group_above
+    for text in _grouped(e.assets, limit, e, lambda p: is_asset(p, cfg)):
         lines.append(INDENT + "asset " + text)
-    for text in _grouped(e.changed, cfg.asset_group_above, e, lambda p: not is_asset(p, cfg)):
+    for text in _grouped(e.changed, limit, e, lambda p: not is_asset(p, cfg)):
         lines.append(INDENT + "changed " + text)
     return lines
 

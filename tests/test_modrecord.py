@@ -231,6 +231,59 @@ class GeneratorTest(unittest.TestCase):
         self.assertNotIn(pick, main_list)
         self.assertIn(pick, block)
 
+    def upstream_commit(self, files, msg):
+        for p, text in files.items():
+            with open(os.path.join(self.r.dir, p), "w") as f:
+                f.write(text)
+            self.r.git("add", p)
+        self.r.git("commit", "-q", "-m", msg, who=UPSTREAM, day=5)
+        return self.r.git("rev-parse", "HEAD")
+
+    def test_pick_with_a_conflict_lists_only_the_conflicted_path(self):
+        self.r.git("switch", "-q", "upstream")
+        u5 = self.upstream_commit({"a.txt": "one\n2\nthree\n", "e.txt": "e\n"}, "upstream five")
+        u6 = self.upstream_commit({"f.txt": "f\n", "g.txt": "g\n"}, "upstream six")
+        self.r.git("tag", "upstream/v5")
+        self.r.git("switch", "-q", "main")
+        with contextlib.suppress(subprocess.CalledProcessError):  # a.txt: we changed line two too
+            self.r.git("cherry-pick", "-x", u5)
+        with open(os.path.join(self.r.dir, "a.txt"), "w") as f:
+            f.write("one\n2 and TWO\nthree\n")
+        self.r.git("add", "a.txt")
+        self.r.git("-c", "core.editor=true", "cherry-pick", "--continue")
+        conflicted = self.r.git("rev-parse", "HEAD")
+        self.r.git("cherry-pick", "-n", u6)
+        self.r.git("rm", "-q", "-f", "g.txt")  # left out; f.txt as upstream wrote it
+        self.r.git("commit", "-q", "-m", "upstream six\n\n(cherry picked from commit %s)" % u6, who=UPSTREAM)
+        partial = self.r.git("rev-parse", "HEAD")
+        out = self.gen(cfg([self.u4]))  # both authored from onlyoffice.com, neither listed as authored
+        main_list, block = out.split("Commits authored upstream", 1)
+        self.assertEqual("conflict resolution while cherry-picking upstream %s\n%schanged M a.txt\n"
+                         % (u5, " " * 12), self.entry(out, conflicted).split("\n\n")[0] + "\n")
+        committed, authored = self.r.git("log", "-1", "--date=short", "--format=%cd %ad", conflicted).split()
+        self.assertNotEqual(committed, authored)
+        self.assertIn("%s  %s  conflict" % (committed, conflicted), out)  # when the edits were made
+        self.assertIn("dated when the pick was committed", out)
+        self.assertNotIn(partial, main_list)
+        self.assertIn(partial + "  upstream six", block)
+
+    def test_pick_conflict_entry_is_never_grouped(self):
+        names = ["dir/%d.txt" % i for i in range(5)]
+        os.makedirs(os.path.join(self.r.dir, "dir"))
+        self.r.git("switch", "-q", "upstream")
+        u5 = self.upstream_commit({p: "u\n" for p in names}, "upstream five")
+        self.r.git("tag", "upstream/v5")
+        self.r.git("switch", "-q", "main")
+        self.r.git("cherry-pick", "-n", u5)
+        for p in names[1:]:  # four of five edited: a group would claim dir/0.txt too
+            with open(os.path.join(self.r.dir, p), "a") as f:
+                f.write("ours\n")
+        self.r.git("add", "dir")
+        self.r.git("commit", "-q", "-m", "upstream five\n\n(cherry picked from commit %s)" % u5, who=UPSTREAM)
+        out = self.gen(cfg([self.u4]))
+        self.assertEqual(["changed A %s" % p for p in names[1:]],
+                         [l.strip() for l in self.entry(out, self.r.git("rev-parse", "HEAD")).split("\n\n")[0].splitlines()[1:]])
+
     def test_entries_before_baseline_need_an_explanation(self):
         # Our change predates u4, which is fine because an upstream merge explains it.
         self.assertIn("later merged or rebased onto it", self.gen(cfg([self.u4])))
