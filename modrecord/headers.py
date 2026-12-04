@@ -23,7 +23,7 @@ Everything compares the pin's tree with the ref's, never ancestry, so the pin ma
 commit we cherry-picked from rather than merged.
 
 Exit codes: 0 pass, 1 a gate failed, 2 error. Only paths are printed, never file contents, so
-the tool can run over trees that hold clean-room material; pass --exclude to skip such paths.
+the tool can run over any tree; pass --exclude to skip paths it must not read.
 """
 import argparse
 import os
@@ -547,7 +547,7 @@ def tree(git, ref, excludes):
 
 def reuse_paths(git, ref, marker=DEFAULT_MARKER):
     """The [[annotations]] path globs of the ref's REUSE.toml, as git globs: files whose licence
-    is declared there (vendored code, clean-room lanes, files that can't hold a comment) are never
+    is declared there (vendored code, rewritten modules, files that can't hold a comment) are never
     stamped or gated. A catch-all glob would switch every gate off, so it is an error.
     Returns (globs, upstream globs): the second those of annotations that give the marker's
     copyright with precedence "aggregate", modified upstream files with our notice in the file."""
@@ -749,7 +749,7 @@ def main(argv=None):
     ap.add_argument("--allow", action="append", default=[],
                     help="git glob of paths a person cleared: may carry a phrase, need no notice; repeat it")
     ap.add_argument("--exclude", action="append", default=[],
-                    help="git glob never read; repeat it. For web-apps' clean room pass all three: "
+                    help="git glob never read; repeat it. For web-apps' rewritten mobile modules pass all three: "
                          "'apps/*/mobile/src/**' 'apps/common/mobile/lib/**' '**/editor.jsx' "
                          "(** crosses directories)")
     ap.add_argument("--config", help="record config (configs/<repo>.conf); its headers.keepHeader lines list "

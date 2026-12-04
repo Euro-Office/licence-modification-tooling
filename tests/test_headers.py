@@ -136,7 +136,7 @@ class GateTest(unittest.TestCase):
         self.assertEqual(["LICENSE differs from the pin's"], self.run_check().licence)
 
     def test_exclude_is_never_read_or_reported(self):
-        self.r.commit("apps/de/mobile/src/lib/x.jsx", "/* %s\n Pursuant to Section 7(b) */\n" % ASC, "clean-room file")
+        self.r.commit("apps/de/mobile/src/lib/x.jsx", "/* %s\n Pursuant to Section 7(b) */\n" % ASC, "excluded file")
         rep = self.run_check(excludes=["apps/*/mobile/src/**"])
         self.assertNotIn("apps/de/mobile/src/lib/x.jsx", rep.ours["Pursuant to Section 7(b)"])
         rep = self.run_check()  # covered when not excluded
