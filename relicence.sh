@@ -46,7 +46,7 @@ g cherry-pick --ff "origin/$branch..licence/9.4-manual"
 # A case-insensitive filesystem drops files on the way (server: LICENSE next to license/).
 g reset -q --hard
 
-py modrecord.headers --repo "$dir" --pin "$pin" $bases --stamp
+py modrecord.headers --repo "$dir" --pin "$pin" $bases --config "configs/$repo.conf" --stamp
 g add -u
 g diff --cached --quiet || commit -m 'chore(license): add Euro-Office notices to files we changed' \
   -m "Stamped with licence-modification-tooling $(git -C "$tool" rev-parse --short HEAD) (relicence.sh)."
@@ -55,7 +55,7 @@ py modrecord --repo "$dir" --config "configs/$repo.conf" --note -o "$dir/MODIFIC
 g add -f MODIFICATIONS.txt
 g diff --cached --quiet || commit -m 'chore(license): add MODIFICATIONS.txt'
 
-py modrecord.headers --repo "$dir" --pin "$pin" $bases
+py modrecord.headers --repo "$dir" --pin "$pin" $bases --config "configs/$repo.conf"
 py modrecord --repo "$dir" --config "configs/$repo.conf" --note --check "$dir/MODIFICATIONS.txt"
 # What a release would ship: fails here, not at the release, if the config no longer fits.
 py modrecord --repo "$dir" --config "configs/$repo.conf" --ref HEAD >/dev/null

@@ -82,6 +82,43 @@ class GateTest(unittest.TestCase):
         self.assertTrue(rep.failed(set()))
         self.assertFalse(rep.failed({"tests/run.js"}))  # --allow
 
+    def test_kept_upstream_header_outside_the_pin(self):
+        old = "/*\n * %s\n * Pursuant to Section 7(b) of the License you must\n */\n\nvar old = 1;\n" % ASC
+        self.r.commit("old/kept.js", old, "upstream file upstream deleted before the pin")
+        self.r.git("tag", "upstream/old")
+        self.r.commit("old/other.js", old.replace("old = 1", "other = 1"), "ours, restored 9.3 header")
+        kept = {"old/kept.js": "upstream/old"}
+        rep = self.run_check(kept=kept)
+        self.assertEqual(["old/other.js"], rep.ours["Pursuant to Section 7(b)"])  # unlisted still fails
+        self.assertEqual([], rep.kept_wrong)
+        self.assertTrue(rep.failed(set()))
+        self.r.git("rm", "-q", "old/other.js")
+        self.r.git("commit", "-q", "-m", "rm")
+        self.assertFalse(self.run_check(kept=kept).failed(set()))
+        # Our block after the header is fine; a header line lost or changed is not.
+        self.r.commit("old/kept.js", old.replace(" */\n", " */\n\n/*\n * %s\n * %s\n */\n" % tuple(OUR_BLOCK), 1), "ours")
+        self.assertFalse(self.run_check(kept=kept).failed(set()))
+        self.r.commit("old/kept.js", old.replace(" * Pursuant to Section 7(b) of the License you must\n", ""), "strip")
+        self.assertEqual(["old/kept.js"], self.run_check(kept=kept).kept_wrong)
+        # A listed path the pin has, or one gone from the ref, fails too.
+        self.assertEqual(["a.js", "gone.js"], self.run_check(kept={"a.js": "upstream/old", "gone.js": "upstream/old"}).kept_wrong)
+        ours = self.r.git("rev-parse", "HEAD").strip()
+        with self.assertRaises(GitError):  # the header must come from upstream
+            self.run_check(kept={"old/kept.js": ours})
+
+    def test_kept_headers_config(self):
+        import tempfile
+        from modrecord.headers import kept_headers
+        from modrecord.config import ConfigError
+        with tempfile.NamedTemporaryFile("w", suffix=".conf", delete=False) as f:
+            f.write("[headers]\n\tkeepHeader = dir/a file.js upstream/v9.3.1\n\tkeepHeader = b.js 0123abc\n")
+        self.addCleanup(os.unlink, f.name)
+        self.assertEqual({"dir/a file.js": "upstream/v9.3.1", "b.js": "0123abc"}, kept_headers(f.name))
+        with open(f.name, "a") as g:
+            g.write("\tkeepHeader = b.js upstream/v9.3.1\n")
+        with self.assertRaises(ConfigError):
+            kept_headers(f.name)
+
     def test_rebranded_preprocessor_lines_are_no_header(self):
         self.r.commit("package/defines.iss", ISS % "Ascensio System SIA", "upstream")
         pin = self.r.git("rev-parse", "HEAD")

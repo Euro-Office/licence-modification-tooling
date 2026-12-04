@@ -7,6 +7,8 @@ python3 -m modrecord.headers --repo DIR --pin SHA --base SHA [--base SHA ...] [-
    Lines we add alongside are allowed.
 2. Removed clauses: no file in the ref carries a removed-clause phrase unless the pin carries
    it in that file too. Upstream-shipped hits are reported but don't fail; they go to a person.
+   A file outside the pin listed as headers.keepHeader in --config keeps the header of the
+   upstream commit named there instead, and must carry it unchanged.
 3. Licence file: the ref's root licence files are exactly the pin's, byte for byte.
 4. Notice: files our commits in base..ref changed beyond the header (clean upstream -x picks,
    by patch-id, aren't ours) carry our block right after the upstream header, so do upstream
@@ -32,6 +34,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List
 
 from .collect import DEFAULT_UPSTREAM_REFS, RecordError, upstream_picks
+from .config import ConfigError, values as config_values
 from .gitio import Git, GitError
 
 DEFAULT_MARKER = "Ascensio System SIA"
@@ -76,10 +79,11 @@ class Report:
     upstream_not_at_pin: List[str] = field(default_factory=list)  # for a person, doesn't fail
     unstampable: List[str] = field(default_factory=list)  # --base none: no comment style to write with
     derived_unmatched: List[str] = field(default_factory=list)    # --base none: REUSE.toml upstream globs naming no file
+    kept_wrong: List[str] = field(default_factory=list)  # headers.keepHeader paths at the pin, gone, or with another header
 
     def failed(self, allow, stamped=False):
         """stamped: --stamp wrote the missing blocks, so only what it can't fix counts."""
-        flagged = [p for paths in self.ours.values() for p in paths] + self.copy_header_lost + \
+        flagged = [p for paths in self.ours.values() for p in paths] + self.copy_header_lost + self.kept_wrong + \
             (self.unstampable if stamped else self.missing_block + self.missing_spdx)
         return bool(self.not_preserved or self.licence or self.derived_unmatched or [p for p in flagged if not _glob_match(p, allow)])
 
@@ -575,8 +579,10 @@ def reuse_paths(git, ref, marker=DEFAULT_MARKER):
 
 
 def check(repo, pin, ref="HEAD", phrases=None, marker=DEFAULT_MARKER, excludes=(), fork=(), upstream_refs=DEFAULT_UPSTREAM_REFS,
-          own=False):
-    """own: no upstream history (--base none), see own_notices; fork must be empty."""
+          own=False, kept=None):
+    """own: no upstream history (--base none), see own_notices; fork must be empty.
+    kept: {path: upstream rev} of files outside the pin that keep that rev's header (kept_headers)."""
+    kept = kept or {}
     git = Git(repo)
     annotated, derived = reuse_paths(git, ref, marker)
     if not own:
@@ -611,12 +617,24 @@ def check(repo, pin, ref="HEAD", phrases=None, marker=DEFAULT_MARKER, excludes=(
             own_notices(git, blobs, ref, marker, excludes, derived, report)
         else:
             notices(git, blobs, pin, ref, marker, excludes, report, fork, upstream_refs)
+        for p, rev in sorted(kept.items()):
+            if not git.run("for-each-ref", "--count=1", "--contains", rev, *upstream_refs).strip():
+                raise GitError("keepHeader %s: %s is not reachable from an upstream ref (%s)"
+                               % (p, rev, " ".join(upstream_refs)))
+            if p in base or p not in head:
+                report.kept_wrong.append(p)
+                continue
+            want = header_lines(blobs.text("%s:%s" % (rev, p)), marker)
+            got = [ln for ln in header_lines(blobs.text(head[p]), marker) or []
+                   if not (COPYRIGHT_RX.search(ln) or OUR_BLOCK[1] in ln)]
+            if want is None or got != want:
+                report.kept_wrong.append(p)
     finally:
         blobs.close()
     for phrase in phrases:
         hits_ref = set(_grep(git, ref, phrase, excludes))
         hits_pin = set(_grep(git, pin, phrase, excludes))
-        report.ours[phrase] = sorted(hits_ref - hits_pin)
+        report.ours[phrase] = sorted(hits_ref - hits_pin - set(kept))
         report.upstream[phrase] = sorted(hits_ref & hits_pin)
     want = {p: s for p, s in base.items() if "/" not in p and LICENCE_FILE.match(p)}
     got = {p: s for p, s in head.items() if "/" not in p and LICENCE_FILE.match(p)}
@@ -628,6 +646,17 @@ def check(repo, pin, ref="HEAD", phrases=None, marker=DEFAULT_MARKER, excludes=(
         elif want[p] != got[p]:
             report.licence.append("%s differs from the pin's" % p)
     return report
+
+
+def kept_headers(path):
+    """{path: upstream rev} from the headers.keepHeader = "<path> <rev>" lines of a config file."""
+    kept = {}
+    for value in config_values(path).get("headers.keepheader", []):
+        p, _, rev = value.strip().rpartition(" ")
+        if not p or p in kept:
+            raise ConfigError("%s: headers.keepHeader %r: expected '<path> <upstream rev>', once per path" % (path, value))
+        kept[p] = rev
+    return kept
 
 
 def _grep(git, ref, phrase, excludes):
@@ -694,6 +723,8 @@ def annotations(r, allow, pin):
                   "SPDX-FileCopyrightText: Euro-Office contributors") for p in r.missing_spdx]
     found += [(p, "copied out of an upstream file: keep its upstream header") for p in r.copy_header_lost]
     found += [("REUSE.toml", "%s names no file: drop it, or fix the path" % g) for g in r.derived_unmatched]
+    found += [(p, "listed in headers.keepHeader: must be outside the pin and carry the listed upstream "
+                  "version's header unchanged") for p in r.kept_wrong]
     first = {}
     for p, m in found:
         first.setdefault(p, m)
@@ -721,6 +752,8 @@ def main(argv=None):
                     help="git glob never read; repeat it. For web-apps' clean room pass all three: "
                          "'apps/*/mobile/src/**' 'apps/common/mobile/lib/**' '**/editor.jsx' "
                          "(** crosses directories)")
+    ap.add_argument("--config", help="record config (configs/<repo>.conf); its headers.keepHeader lines list "
+                                     "files outside the pin that keep an older upstream header")
     ap.add_argument("--github", action="store_true",
                     help="also print a GitHub Actions error annotation for each failing path")
     ap.add_argument("--stamp", action="store_true",
@@ -734,10 +767,11 @@ def main(argv=None):
         print("headers: --base none can't be combined with other bases", file=sys.stderr)
         return 2
     try:
+        kept = kept_headers(args.config) if args.config else {}
         r = check(args.repo, args.pin, args.ref, args.phrase, args.marker, args.exclude, [] if own else args.base,
-                  args.upstream_refs or DEFAULT_UPSTREAM_REFS, own)
+                  args.upstream_refs or DEFAULT_UPSTREAM_REFS, own, kept)
         stamped = stamp(args.repo, r, args.marker, args.allow) if args.stamp else None
-    except (GitError, RecordError, OSError) as e:
+    except (GitError, RecordError, ConfigError, OSError) as e:
         print("headers: %s" % e, file=sys.stderr)
         return 2
     except Exception as e:  # 1 means "gate failed"; a crash must not look like that
@@ -755,6 +789,9 @@ def main(argv=None):
             print("  hint: OURS %s" % OLD_HEADER_HINT)
         for p in r.upstream[phrase]:
             print("  upstream %s" % p)
+    if kept:
+        print("kept upstream headers: %d listed, %d wrong" % (len(kept), len(r.kept_wrong)))
+        _paths("KEPT HEADER WRONG", r.kept_wrong, args.allow)
     print("licence file: %s" % ("ok" if not r.licence else "; ".join(r.licence)))
     print("notice: %d changed by us (%d renamed or copied), %d new, %d exempt, %d changed by upstream only; "
           "%d missing our block, %d new missing the SPDX pair, %d copies missing the upstream header"

@@ -97,6 +97,8 @@ annotations (an unchanged upstream copy with Ascensio's copyright alone, generat
 files) are excluded as usual. Retention, removed clauses and the licence file still compare with
 the pin, upstream's tag whose licence we picked.
 
+`--config configs/<repo>.conf` reads its `headers.keepHeader = <path> <upstream tag or commit>` lines: files outside the pin that keep the header of their last upstream version, from before the 9.4 relicensing (upstream deleted or moved them, or we keep a copy upstream dropped). Those exact paths may carry a removed-clause phrase; instead their header must equal that version's (our block after it is fine), the path must be outside the pin and in the ref, and the version must be reachable from an `--upstream-refs` ref (exit 2 otherwise). No globs: every other file with a phrase still fails. `relicence.sh` passes it; the CI action must too.
+
 `--allow` takes git globs for paths a person has cleared: they may carry a removed-clause phrase and need no notice (third-party code, for example).
 
 `--stamp` writes the missing blocks into the working tree of `--repo` (only with `--ref HEAD`), then exits 1 if a gate it can't fix (retention, removed clauses, licence file, a copy without its upstream header) still fails, 0 otherwise, 2 on error. It only adds lines, never changes an existing one, skips `--allow` paths, and a second run changes nothing. Review and commit the result, then run the gate again.
