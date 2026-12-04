@@ -578,6 +578,28 @@ class PickPatchIdTest(unittest.TestCase):
         rep = check(r.dir, base, fork=[base])
         self.assertEqual(([], 1), (rep.missing_block, rep.upstream_only))
 
+    def test_pick_with_a_conflict_is_ours_only_in_the_conflicted_path(self):
+        r = self.r
+        r.git("switch", "-q", "main")
+        r.commit("u.py", self.py.replace("x = 1", "x = 3"), "ours")
+        r.git("switch", "-q", "-c", "up2", self.base)
+        r.commit("t.py", self.py + "t()\n", "unused")
+        r.git("mv", "t.py", "t2.py")
+        with open(os.path.join(r.dir, "u.py"), "w") as f:
+            f.write(self.py.replace("x = 1", "x = 2"))
+        r.git("commit", "-q", "-a", "--amend", "-m", "upstream, two files, one renamed")
+        r.git("tag", "upstream/v1")
+        r.git("switch", "-q", "main")
+        with contextlib.suppress(subprocess.CalledProcessError):  # u.py: both changed x
+            r.git("cherry-pick", "-x", "up2")
+        with open(os.path.join(r.dir, "u.py"), "w") as f:
+            f.write(self.py.replace("x = 1", "x = 2  # was 3"))
+        r.git("add", "u.py")
+        r.git("-c", "core.editor=true", "cherry-pick", "--continue")
+        self.assertIn("cherry picked from commit", r.git("log", "-1", "--format=%B"))
+        # t2.py is upstream's: its part of the pick's diff, a rename with an edit, is the source's.
+        self.assertEqual(["u.py"], check(r.dir, self.base, fork=[self.base]).missing_block)
+
 
 class CrashExitTest(unittest.TestCase):
     def test_crash_exits_2_not_gate_failed(self):

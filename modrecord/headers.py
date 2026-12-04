@@ -10,10 +10,11 @@ python3 -m modrecord.headers --repo DIR --pin SHA --base SHA [--base SHA ...] [-
    A file outside the pin listed as headers.keepHeader in --config keeps the header of the
    upstream commit named there instead, and must carry it unchanged.
 3. Licence file: the ref's root licence files are exactly the pin's, byte for byte.
-4. Notice: files our commits in base..ref changed beyond the header (clean upstream -x picks,
-   by patch-id, aren't ours) carry our block right after the upstream header, so do upstream
-   files only a base has whose header lost lines; new files carry the SPDX pair. Files that can't
-   hold a comment are exempt. --stamp writes what's missing into the working tree.
+4. Notice: files our commits in base..ref changed beyond the header (an upstream -x pick isn't
+   ours in a path whose diff has its source's patch-id) carry our block right after the upstream
+   header, so do upstream files only a base has whose header lost lines; new files carry the SPDX
+   pair. Files that can't hold a comment are exempt. --stamp writes what's missing into the
+   working tree.
    --base none: a repository that shares no history with upstream. Every file is ours and carries
    the SPDX pair, except files copied from upstream: those that carry an upstream header, and those
    a REUSE.toml annotation gives the marker's copyright with precedence "aggregate" (modified
@@ -336,15 +337,16 @@ def _entries(fields):
 
 def our_changes(git, blobs, ref, bases, marker, upstream_refs=DEFAULT_UPSTREAM_REFS, excludes=(), picked=None):
     """{path in ref: its name before our first rename} for each path a commit in bases..ref other
-    than a clean upstream pick changed beyond the header. picked, if given, gets {path: "source:path"}
-    for the last pick of an upstream commit, clean or adapted, that wrote each path.
+    than an upstream -x pick whose diff of that path is the source's changed beyond the header. picked,
+    if given, gets {path: "source:path"} for the last pick of an upstream commit, clean or adapted, that
+    wrote each path.
 
     One `git log --raw` parents first, carrying a state per commit along the graph: a commit starts
     from its parent's, a merge from the union of its parents' that it kept, following the renames
     and deletes it took from another side. So the result doesn't depend on the walk order.
     """
-    every = {}
-    clean, missing = upstream_picks(git, ref, bases, upstream_refs, excludes, every)
+    every, clean_paths = {}, {}
+    clean, missing = upstream_picks(git, ref, bases, upstream_refs, excludes, every, clean_paths)
     if missing:  # often our own pick from a contributor branch we don't have; ours is the safe side
         print("headers: warning: cherry-picked sources missing, their picks count as ours (fetch upstream "
               "if they are upstream commits): %s" % ", ".join(missing), file=sys.stderr)
@@ -377,7 +379,7 @@ def our_changes(git, blobs, ref, bases, marker, upstream_refs=DEFAULT_UPSTREAM_R
                 ours.pop(path, None)
             elif status == "R" and src in ours:
                 ours[path] = ours.pop(src)
-            elif sha in clean or mode == "160000":  # a submodule gitlink names a commit, not a blob
+            elif sha in clean or path in clean_paths.get(sha, ()) or mode == "160000":  # a gitlink names a commit
                 continue
             # ponytail: a merge counts unmasked; the old blobs remerge-diff shows are temporary objects.
             elif status != "M" or len(parents) > 1 or _masked(blobs.text(old), marker) != _masked(blobs.text(new), marker):
