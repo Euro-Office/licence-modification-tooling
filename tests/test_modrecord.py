@@ -26,7 +26,7 @@ class Repo:
         self.dir = tempfile.mkdtemp(prefix="modrecord-")
         self.day = 0
         self.git("init", "-q", "-b", "main")
-        self.git("remote", "add", "origin", "https://github.com/Euro-Office/core-9.4-rehearsal.git")
+        self.git("remote", "add", "origin", "https://github.com/example/core.git")
 
     def git(self, *args, who=ALICE, day=None):
         self.day += 1
@@ -150,7 +150,7 @@ class GeneratorTest(unittest.TestCase):
         self.r.commit("f.txt", "f\n", "fix: address bobthebuilder review comments", ALICE)
         out = self.gen(cfg([self.u4]))
         self.assertNotRegex(out, r"[\w.+-]+@[\w-]+\.[\w.]+")
-        for word in ("Alice Example", "Bob Builder", "bobthebuilder", "alice-handle", "rehearsal"):
+        for word in ("Alice Example", "Bob Builder", "bobthebuilder", "alice-handle", "example/core"):
             self.assertNotIn(word.lower(), out.lower())
         self.assertIn("fix: address [person] review comments", out)
         self.assertIn("[person] marks a removed name or handle", out)
@@ -688,7 +688,8 @@ class RealDataTest(unittest.TestCase):
         for repo in self.UPSTREAM_MERGES:
             rec, c = self.record(repo)
             out = render(rec, c).lower()
-            self.assertNotIn("rehearsal", out)
+            for url in set(self.git(repo, "remote", "-v").split()[1::3]):
+                self.assertNotIn(url.lower().removesuffix(".git"), out, repo)
             self.assertIsNone(re.search(r"[\w.+-]+@[\w-]+\.[\w.]+", out), repo)
             base = " ".join("^" + b for b in c.baselines).split()
             names = subprocess.run(["git", "-C", os.path.join(REAL, repo), "log", "--format=%an%n%cn",
