@@ -1,3 +1,5 @@
+import contextlib
+import io
 import os
 import re
 import shutil
@@ -533,6 +535,39 @@ class GeneratorTest(unittest.TestCase):
         self.assertEqual(0, main(["--repo", self.r.dir, "--config", c, "--check", out]))
         self.r.commit("h.txt", "h\n", "feat: more")
         self.assertEqual(1, main(["--repo", self.r.dir, "--config", c, "--check", out]))
+
+    def test_check_and_output_refuse_a_symlink(self):
+        c = os.path.join(self.r.dir, "rec.conf")
+        for k, v in (("record.name", "core"), ("upstream.url", "https://github.com/ONLYOFFICE/core"),
+                     ("record.commitUrlBase", "https://github.com/Euro-Office/core/commit/"),
+                     ("upstream.baseline", self.u4)):
+            subprocess.run(["git", "config", "-f", c, k, v], check=True)
+        target = os.path.join(self.r.dir, "outside.txt")
+        with open(target, "w") as f:
+            f.write("secret-target-line\n")
+        link = os.path.join(self.r.dir, "MODIFICATIONS.txt")
+        os.symlink(target, link)
+        for extra in (["--check", link], ["--note", "--check", link], ["-o", link]):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(2, main(["--repo", self.r.dir, "--config", c, *extra]), extra)
+            self.assertNotIn("secret-target-line", err.getvalue(), extra)
+        with open(target) as f:
+            self.assertEqual("secret-target-line\n", f.read())
+
+    def test_a_stale_check_prints_no_contents(self):
+        c = os.path.join(self.r.dir, "rec.conf")
+        for k, v in (("record.name", "core"), ("upstream.url", "https://github.com/ONLYOFFICE/core"),
+                     ("record.commitUrlBase", "https://github.com/Euro-Office/core/commit/"),
+                     ("upstream.baseline", self.u4)):
+            subprocess.run(["git", "config", "-f", c, k, v], check=True)
+        out = os.path.join(self.r.dir, "MODIFICATIONS.txt")
+        with open(out, "w") as f:
+            f.write("old-contents-line\n")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(1, main(["--repo", self.r.dir, "--config", c, "--check", out]))
+        self.assertEqual("modrecord: %s is not the regenerated record\n" % out, err.getvalue())
 
     def test_note(self):
         c = os.path.join(self.r.dir, "rec.conf")

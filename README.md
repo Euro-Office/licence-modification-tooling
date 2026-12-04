@@ -24,7 +24,7 @@ system git config are ignored, and output-shaping settings are pinned. Remerge-d
 depends on git's merge machinery, so pin the git version wherever `--check` runs; the
 2026-09-30 records were made with git 2.55.0.
 `--upstream-refs` checks that the configured baselines are exactly the last merged upstream
-commits. Run it whenever upstream history is available. `--check` exits 1 when the file differs. With `--note` it writes or checks the
+commits. Run it whenever upstream history is available. `--check` exits 1 when the file differs; it and `-o` refuse a symlink (exit 2). With `--note` it writes or checks the
 committed note instead, from the config alone (`record.name`, and the history link derived from
 `record.commitUrlBase`); its `Modifications to <name>` line keeps `combine-modifications.sh` working
 on notes in non-release builds. To fetch upstream tags without colliding with our own, use

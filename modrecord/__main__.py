@@ -1,6 +1,6 @@
 """python3 -m modrecord --repo DIR --config FILE [--ref REF] [--note] [-o FILE | --check FILE] [--upstream-refs GLOB ...]"""
 import argparse
-import difflib
+import os
 import sys
 
 from . import config as config_mod
@@ -47,12 +47,16 @@ def main(argv=None):
 
 
 def _write(args, text):
+    path = args.check or args.output
+    if path and os.path.islink(path):
+        print("modrecord: %s is a symlink, refusing to use it" % path, file=sys.stderr)
+        return 2
     if args.check:
         with open(args.check, encoding="utf-8") as f:
             current = f.read()
         if current != text:
-            sys.stderr.writelines(difflib.unified_diff(
-                current.splitlines(True), text.splitlines(True), args.check, "regenerated", n=1))
+            print("modrecord: %s is not the regenerated %s" % (args.check, "note" if args.note else "record"),
+                  file=sys.stderr)
             return 1
         return 0
     if args.output:
