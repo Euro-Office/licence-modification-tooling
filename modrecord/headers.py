@@ -346,7 +346,7 @@ def our_changes(git, blobs, ref, bases, marker, upstream_refs=DEFAULT_UPSTREAM_R
     and deletes it took from another side. So the result doesn't depend on the walk order.
     """
     every, clean_paths = {}, {}
-    clean, missing = upstream_picks(git, ref, bases, upstream_refs, excludes, every, clean_paths)
+    _, missing = upstream_picks(git, ref, bases, upstream_refs, excludes, every, clean_paths)
     if missing:  # often our own pick from a contributor branch we don't have; ours is the safe side
         print("headers: warning: cherry-picked sources missing, their picks count as ours (fetch upstream "
               "if they are upstream commits): %s" % ", ".join(missing), file=sys.stderr)
@@ -379,7 +379,7 @@ def our_changes(git, blobs, ref, bases, marker, upstream_refs=DEFAULT_UPSTREAM_R
                 ours.pop(path, None)
             elif status == "R" and src in ours:
                 ours[path] = ours.pop(src)
-            elif sha in clean or path in clean_paths.get(sha, ()) or mode == "160000":  # a gitlink names a commit
+            elif path in clean_paths.get(sha, ()) or mode == "160000":  # a submodule gitlink names a commit
                 continue
             # ponytail: a merge counts unmasked; the old blobs remerge-diff shows are temporary objects.
             elif status != "M" or len(parents) > 1 or _masked(blobs.text(old), marker) != _masked(blobs.text(new), marker):
