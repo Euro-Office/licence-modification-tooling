@@ -600,6 +600,45 @@ class PickPatchIdTest(unittest.TestCase):
         # t2.py is upstream's: its part of the pick's diff, a rename with an edit, is the source's.
         self.assertEqual(["u.py"], check(r.dir, self.base, fork=[self.base]).missing_block)
 
+    def test_conflicted_pick_of_paths_git_quotes(self):
+        r = self.r
+        names = ['q"uote.py', "back\\slash.py", "tab\tname.py"]
+        r.git("switch", "-q", "main")
+        for p in names:
+            r.commit(p, self.py, "add %s" % p)
+        base = r.git("rev-parse", "HEAD")
+        r.commit("u.py", self.py.replace("x = 1", "x = 3"), "ours")
+        r.git("switch", "-q", "-c", "up2", base)
+        for p in names:
+            with open(os.path.join(r.dir, p), "a") as f:
+                f.write("up()\n")
+        r.git("mv", "t.py", 'r"en.py')
+        with open(os.path.join(r.dir, "u.py"), "w") as f:
+            f.write(self.py.replace("x = 1", "x = 2"))
+        r.git("commit", "-q", "-a", "-m", "upstream, quoted names")
+        r.git("tag", "upstream/v1")
+        r.git("switch", "-q", "main")
+        with contextlib.suppress(subprocess.CalledProcessError):  # u.py: both changed x
+            r.git("cherry-pick", "-x", "up2")
+        with open(os.path.join(r.dir, "u.py"), "w") as f:
+            f.write(self.py.replace("x = 1", "x = 2  # was 3"))
+        r.git("add", "u.py")
+        r.git("-c", "core.editor=true", "cherry-pick", "--continue")
+        self.assertEqual(["u.py"], check(r.dir, base, fork=[base]).missing_block)
+
+    def test_pick_of_our_own_clean_pick_is_ours(self):
+        r = self.r
+        r.git("tag", "upstream/v1", self.source)
+        r.git("switch", "-q", "-c", "b1", self.base)
+        r.git("cherry-pick", "-x", self.source)
+        ours = r.git("rev-parse", "HEAD")
+        r.git("switch", "-q", "-c", "b2", self.base)
+        r.git("cherry-pick", "-x", ours)  # its source is our commit, not upstream's
+        r.git("switch", "-q", "main")
+        r.git("merge", "-q", "--no-ff", "-m", "merge b1", "b1")
+        r.git("merge", "-q", "--no-ff", "-m", "merge b2", "b2")
+        self.assertEqual(["t.py"], check(r.dir, self.base, fork=[self.base]).missing_block)
+
 
 class CrashExitTest(unittest.TestCase):
     def test_crash_exits_2_not_gate_failed(self):

@@ -1,4 +1,5 @@
 """Decide what the record contains. No formatting here; render.py owns that."""
+import codecs
 import fnmatch
 import re
 from dataclasses import dataclass, field
@@ -242,7 +243,7 @@ def upstream_picks(git, ref, bases, upstream_refs, excludes=(), every=None, clea
     """(clean, missing): {pick: source} for the commits in bases..ref picked with -x from a commit
     reachable from upstream_refs whose `patch-id --verbatim` equals their source's, and the sources
     this repository doesn't have. A pick that was adapted, had conflicts resolved or came from our
-    own branches isn't clean. Excluded paths (git globs) are left out of both patches, so git never
+    own branches, even a clean pick of our own clean pick, isn't clean. Excluded paths (git globs) are left out of both patches, so git never
     reads them. every, if given, gets {pick: source} for all picks of upstream commits; clean_paths
     {pick: paths} for each of those, the paths whose part of the diff has the patch-id of the
     source's part for the same path: upstream's, even when a conflict was resolved in another."""
@@ -258,8 +259,8 @@ def upstream_picks(git, ref, bases, upstream_refs, excludes=(), every=None, clea
     upstream = {sha: src for sha, src in picks.items() if src in present and src not in not_upstream}
     if every is not None:
         every.update(upstream)
-    ids = _path_patch_ids(git, list(picks) + sorted(set(upstream.values())), excludes)
-    clean = {sha: src for sha, src in picks.items() if ids.get(sha) and ids.get(sha) == ids.get(src)}
+    ids = _path_patch_ids(git, list(upstream) + sorted(set(upstream.values())), excludes)
+    clean = {sha: src for sha, src in upstream.items() if ids.get(sha) and ids.get(sha) == ids.get(src)}
     if clean_paths is not None:
         for sha, src in upstream.items():
             mine, theirs = ids.get(sha, {}), ids.get(src, {})
@@ -269,9 +270,10 @@ def upstream_picks(git, ref, bases, upstream_refs, excludes=(), every=None, clea
 
 def _path_patch_ids(git, shas, excludes):
     """{commit: {path: [patch-id --verbatim of each part of the commit's -U0 diff for that path]}}
-    from one git log and one git patch-id; a type change has two parts. A path is the one after the commit (a rename's new name). A source
-    merge (cherry-pick -m 1) is compared by its diff against its first parent. -U0: a pick without its
-    upstream predecessors has other context lines, and those must not change the id."""
+    from one git log and one git patch-id; a type change has two parts. A path is the one after the
+    commit (a rename's new name). A source merge (cherry-pick -m 1) is compared by its diff against
+    its first parent. -U0: a pick without its upstream predecessors has other context lines, and
+    those must not change the id."""
     if not shas:
         return {}
     patches = git.call("log", "--no-walk=unsorted", "--stdin", "-p", "-U0", "--diff-merges=first-parent",
@@ -291,10 +293,10 @@ def _path_patch_ids(git, shas, excludes):
         hunks = out.find(b"\n@@", start, end)
         renamed = RENAMED_TO.search(out, start, end if hunks < 0 else hunks)
         if renamed:
-            path = renamed.group(1)
-        else:  # "diff --git a/<p> b/<p>"
-            line_end = out.index(b"\n", start)
-            path = out[start + 13:start + 13 + (line_end - start - 16) // 2]
+            path = _unquote(renamed.group(1))
+        else:  # "diff --git a/<p> b/<p>", each name quoted the same way if it needs quoting
+            names = out[start + 11:out.index(b"\n", start)]
+            path = _unquote(names[:(len(names) - 1) // 2])[2:]
         # patch-id names each patch by the hex id on its "commit" line, so each part gets its index.
         pieces += [b"commit %040x\n\n" % len(keys), memoryview(out)[start:end]]
         keys.append((sha, path.decode(errors="replace")))
@@ -307,6 +309,12 @@ def _path_patch_ids(git, shas, excludes):
         sha, path = keys[int(index, 16)]
         ids.setdefault(sha, {}).setdefault(path, []).append(pid)
     return ids
+
+
+def _unquote(name):
+    """A path as git's diff headers print it: C-quoted if it holds a quote, backslash or control
+    character (non-ASCII stays raw with core.quotePath off)."""
+    return codecs.escape_decode(name[1:-1])[0] if name.startswith(b'"') else name
 
 
 def _resolve_baselines(git, cfg, ref):
