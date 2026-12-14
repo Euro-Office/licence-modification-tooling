@@ -222,7 +222,9 @@ def comment_style(path, text, marker):
     name = path.rsplit("/", 1)[-1]
     if name.endswith((".html.deploy", ".html.desktop")):  # web-apps entry page templates
         name = name.rsplit(".", 1)[0]
-    return NAMED_STYLES.get(name) or STYLES.get(name.rsplit(".", 1)[-1].lower() if "." in name else "")
+    style = NAMED_STYLES.get(name) or STYLES.get(name.rsplit(".", 1)[-1].lower() if "." in name else "")
+    # an XML file behind a code extension, e.g. a Qt Linguist .ts file, takes XML comments
+    return "<!--" if style and lines and lines[0].startswith("<?xml") else style
 
 
 def _block(style, texts):
