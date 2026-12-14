@@ -73,7 +73,7 @@ python3 -m modrecord.headers --repo <checkout> --pin <upstream commit merged or 
      */
     ```
   - *New*, with no source in the pin or the base: `SPDX-License-Identifier: AGPL-3.0-only` and `SPDX-FileCopyrightText: Euro-Office contributors` in the comments at the top. A year or range before the name (`2026 Euro-Office contributors`) counts too.
-  - *Exempt*: files that can't hold a comment (JSON, locale data, images, binaries, symlinks). A file can hold one if it has an upstream header or a known extension (`STYLES` in `modrecord/headers.py`). The record covers the rest.
+  - *Exempt*: files that can't hold a comment (JSON, locale data, images, binaries, symlinks). A file can hold one if it has an upstream header or a known extension (`STYLES` in `modrecord/headers.py`). A known extension on an XML file (`<?xml` first, like Qt Linguist `.ts`) takes `<!-- -->`. The record covers the rest.
   - *Other licence*: a file new to the pin whose top comments, outside the upstream header, name a licence other than `AGPL-3.0-only` (an org-template MIT workflow, a test under `AGPL-3.0-or-later`) gets nothing. A new file with our pair there counts as new and done, even if a later comment names the marker.
 
 The pin doesn't have to be an ancestor of the ref: every gate compares the two trees, never

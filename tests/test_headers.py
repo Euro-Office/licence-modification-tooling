@@ -6,7 +6,7 @@ import sys
 import unittest
 from unittest import mock
 
-from modrecord.headers import NEW_BLOCK, OUR_BLOCK, check, header_lines, main, stamp_text
+from modrecord.headers import NEW_BLOCK, OUR_BLOCK, check, comment_style, header_lines, main, stamp_text
 from modrecord.gitio import Git, GitError
 from tests.test_modrecord import Repo
 
@@ -876,6 +876,14 @@ class StampPlacementTest(unittest.TestCase):
                                                     "  SPDX-FileCopyrightText: Euro-Office contributors\n-->\n\n<html>"),
                              stamp_text(name, text, NEW_BLOCK, "Ascensio"))
         self.assertEqual(text, stamp_text("app.desktop", text, NEW_BLOCK, "Ascensio"))
+
+    def test_xml_whatever_the_extension(self):
+        text = '<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE TS>\n<TS version="2.1">\n</TS>\n'
+        self.assertEqual(text.replace("<TS ", "<!--\n  SPDX-FileCopyrightText: Euro-Office contributors\n"
+                                              "  Modified by Euro-Office contributors, see MODIFICATIONS.txt\n-->\n\n<TS "),
+                         stamp_text("langs/da.ts", text, OUR_BLOCK, "Ascensio"))
+        self.assertEqual("<!--", comment_style("langs/da.ts", "\ufeff" + text, "Ascensio"))  # BOM
+        self.assertIsNone(comment_style("logo.svg", '<?xml version="1.0"?>\n<svg/>\n', "Ascensio"))  # still exempt
 
     def test_line_ending_of_the_insertion_point(self):
         stray = JS_94 + BODY + "x();\r\n"
