@@ -29,6 +29,8 @@ class Config:
     # lineage, first parent of the 9.3.1 re-import merge)
     history_before: Optional[str] = None
     upstream_authored: List[str] = field(default_factory=list)
+    # Our own commits whose author has an upstream.authorDomain address (not picks)
+    upstream_ours: List[str] = field(default_factory=list)
     upstream_authored_heading: str = "Commits authored upstream, applied on top of the baseline:"
     upstream_author_domains: List[str] = field(default_factory=list)
     asset_patterns: List[str] = field(default_factory=list)
@@ -88,6 +90,7 @@ def from_values(values, source="config"):
         reapplied_date=one("record.reappliedDate", False),
         history_before=one("record.historyBefore", False),
         upstream_authored=many("upstream.authored"),
+        upstream_ours=many("upstream.ours"),
         upstream_authored_heading=one("upstream.authoredHeading", False,
                                       Config.upstream_authored_heading),
         upstream_author_domains=[d.lower() for d in many("upstream.authorDomain")],
@@ -97,9 +100,13 @@ def from_values(values, source="config"):
     )
     if not cfg.baselines:
         raise ConfigError("%s: at least one upstream.baseline is required" % source)
-    for sha in cfg.baselines + cfg.upstream_authored + ([cfg.history_before] if cfg.history_before else []):
+    for sha in cfg.baselines + cfg.upstream_authored + cfg.upstream_ours + ([cfg.history_before] if cfg.history_before else []):
         if not SHA.match(sha):
             raise ConfigError("%s: %r is not a full 40-character SHA" % (source, sha))
+    both = set(cfg.upstream_authored) & set(cfg.upstream_ours)
+    if both:
+        raise ConfigError("%s: listed in both upstream.authored and upstream.ours: %s"
+                          % (source, ", ".join(sorted(both))))
     if cfg.reapplied_date and not DATE.match(cfg.reapplied_date):
         raise ConfigError("%s: record.reappliedDate must be YYYY-MM-DD" % source)
     if not cfg.commit_url_base.startswith("https://"):

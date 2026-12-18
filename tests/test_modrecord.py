@@ -199,6 +199,21 @@ class GeneratorTest(unittest.TestCase):
         self.assertNotIn(copy, main_list)
         self.assertIn(copy, block)
 
+    def test_upstream_ours_records_our_commit_by_an_upstream_domain_author(self):
+        merge = self.r.git("rev-parse", "HEAD")  # the upstream merge
+        fix = self.r.commit("g.txt", "g\n", "fix(docker): our own script", UPSTREAM)
+        with self.assertRaises(RecordError):  # unlisted, it still stops the run
+            self.gen(cfg([self.u4]))
+        out = self.gen(cfg([self.u4], **{"upstream.ours": [fix]}))
+        self.assertIn(fix, out)
+        self.assertNotIn("Commits authored upstream", out)
+        with self.assertRaises(RecordError):  # a listed SHA that matches nothing stops the run
+            self.gen(cfg([self.u4], **{"upstream.ours": [fix, "1" * 40]}))
+        with self.assertRaises(RecordError):  # so does a merge
+            self.gen(cfg([self.u4], **{"upstream.ours": [fix, merge]}))
+        with self.assertRaises(config_mod.ConfigError):
+            cfg([self.u4], **{"upstream.ours": [fix], "upstream.authored": [fix]})
+
     def test_upstream_authored_names_the_pick_source_and_survives_a_rebase(self):
         self.r.git("switch", "-q", "upstream")
         u5 = self.r.commit("h.txt", "h\n", "upstream five", UPSTREAM)

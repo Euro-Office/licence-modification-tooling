@@ -95,6 +95,11 @@ def collect(git, cfg, ref, upstream_refs=DEFAULT_UPSTREAM_REFS):
     if missing:
         raise RecordError("upstream.authored lists commits that are not non-merge commits "
                           "ahead of the baseline: %s" % ", ".join(sorted(missing)))
+    ours_listed = set(cfg.upstream_ours)
+    missing = ours_listed - {c.sha for c in commits if len(c.parents) == 1}
+    if missing:
+        raise RecordError("upstream.ours lists commits that are not non-merge commits "
+                          "ahead of the baseline: %s" % ", ".join(sorted(missing)))
 
     entries, merges, upstream_entries = [], [], []
     redacted = pick_entries = False
@@ -139,9 +144,9 @@ def collect(git, cfg, ref, upstream_refs=DEFAULT_UPSTREAM_REFS):
             pick_entries = True
             continue
         domain = c.email.rpartition("@")[2].lower()
-        if domain in cfg.upstream_author_domains:
-            raise RecordError("%s is authored from %s but not listed in upstream.authored; classify it "
-                              "before generating" % (c.sha, domain))
+        if domain in cfg.upstream_author_domains and c.sha not in ours_listed:
+            raise RecordError("%s is authored from %s but not listed in upstream.authored or "
+                              "upstream.ours; classify it before generating" % (c.sha, domain))
         entries.append(entry)
 
     _check_dates(cfg, baselines, entries, merges)
