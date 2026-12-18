@@ -152,7 +152,11 @@ commit, and `relicence.conf` gives it `none` as the base (see the gates below).
   only picks the tooling can't classify (its source isn't upstream's or isn't fetched), by the
   source SHA (the `cherry picked from` line), which survives a rebase-merge of the licence PR;
   our own SHA works too. A commit whose author domain is listed in
-  `upstream.authorDomain` but which isn't classified stops the run. The `upstream.authored`
+  `upstream.authorDomain` but which isn't classified stops the run. List such a commit that is
+  our own change, not a pick (contributed to our repository directly), in `upstream.ours` by our
+  SHA once it is on the branch (a rebase-merge changes it): it is recorded as one of our entries.
+  A listed SHA must be a non-merge commit ahead of the baseline and may not also be in
+  `upstream.authored`. The `upstream.authored`
   commits keep one entry each. A pick of an upstream commit that isn't clean is classified per
   path as in the notice gate: if some paths differ from the source's, it is our entry "conflict
   resolution while cherry-picking upstream <source>", dated when the pick was committed and
